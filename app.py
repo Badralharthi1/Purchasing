@@ -7,6 +7,7 @@ from datetime import datetime
 import gspread
 from oauth2client.service_account import ServiceAccountCredentials
 from agent import render_agent_screen
+from purchases_db import append_purchase
 
 # --- قائمة المستشفيات المعتمدة ---
 HOSPITALS_LIST = [
@@ -95,6 +96,46 @@ def get_worksheet(worksheet_name):
         return sh.add_worksheet(title=worksheet_name, rows="1000", cols="20")
 
 # --- إدارة الذاكرة المحلية المؤقتة ---
+def refresh_purchases_from_sheet():
+    """يعيد تحميل جدول الطلبات من Google Sheets إلى الذاكرة (يستخدمه المساعد قبل كل سؤال)."""
+    ws_p = get_worksheet("purchases")
+    recs_p = ws_p.get_all_records()
+    if not recs_p:
+        ws_p.update([[
+            "id", "requester", "hospital", "item_number", "nupco_number", "e_market_code",
+            "item_name", "unit_price", "quantity", "total_cost", "importance_criteria",
+            "reason", "status", "created_at", "reviewed_at", "approved_at",
+            "reviewer_notes", "approver_notes", "edit_history"
+        ]])
+        st.session_state.db_purchases = pd.DataFrame(columns=[
+            "id", "requester", "hospital", "item_number", "nupco_number", "e_market_code",
+            "item_name", "unit_price", "quantity", "total_cost", "importance_criteria",
+            "reason", "status", "created_at", "reviewed_at", "approved_at",
+            "reviewer_notes", "approver_notes", "edit_history"
+        ])
+    else:
+        df_p = pd.DataFrame(recs_p)
+        df_p.columns = [str(c).strip() for c in df_p.columns]
+        
+        if "id" in df_p.columns:
+            df_p["id"] = pd.to_numeric(df_p["id"], errors="coerce").fillna(0).astype(int)
+        if "unit_price" in df_p.columns:
+            df_p["unit_price"] = pd.to_numeric(df_p["unit_price"], errors="coerce").fillna(0.0)
+        else:
+            df_p["unit_price"] = 0.0
+            
+        if "quantity" in df_p.columns:
+            df_p["quantity"] = pd.to_numeric(df_p["quantity"], errors="coerce").fillna(1).astype(int)
+        else:
+            df_p["quantity"] = 1
+            
+        if "total_cost" in df_p.columns:
+            df_p["total_cost"] = pd.to_numeric(df_p["total_cost"], errors="coerce").fillna(0.0)
+        else:
+            df_p["total_cost"] = df_p["unit_price"] * df_p["quantity"]
+            
+        st.session_state.db_purchases = df_p
+
 def load_data_to_session():
     try:
         ws_users = get_worksheet("users")
@@ -118,43 +159,7 @@ def load_data_to_session():
             st.session_state.db_users = pd.DataFrame(columns=["username", "password", "roles", "status", "hospital"])
 
     try:
-        ws_p = get_worksheet("purchases")
-        recs_p = ws_p.get_all_records()
-        if not recs_p:
-            ws_p.update([[
-                "id", "requester", "hospital", "item_number", "nupco_number", "e_market_code",
-                "item_name", "unit_price", "quantity", "total_cost", "importance_criteria",
-                "reason", "status", "created_at", "reviewed_at", "approved_at",
-                "reviewer_notes", "approver_notes", "edit_history"
-            ]])
-            st.session_state.db_purchases = pd.DataFrame(columns=[
-                "id", "requester", "hospital", "item_number", "nupco_number", "e_market_code",
-                "item_name", "unit_price", "quantity", "total_cost", "importance_criteria",
-                "reason", "status", "created_at", "reviewed_at", "approved_at",
-                "reviewer_notes", "approver_notes", "edit_history"
-            ])
-        else:
-            df_p = pd.DataFrame(recs_p)
-            df_p.columns = [str(c).strip() for c in df_p.columns]
-            
-            if "id" in df_p.columns:
-                df_p["id"] = pd.to_numeric(df_p["id"], errors="coerce").fillna(0).astype(int)
-            if "unit_price" in df_p.columns:
-                df_p["unit_price"] = pd.to_numeric(df_p["unit_price"], errors="coerce").fillna(0.0)
-            else:
-                df_p["unit_price"] = 0.0
-                
-            if "quantity" in df_p.columns:
-                df_p["quantity"] = pd.to_numeric(df_p["quantity"], errors="coerce").fillna(1).astype(int)
-            else:
-                df_p["quantity"] = 1
-                
-            if "total_cost" in df_p.columns:
-                df_p["total_cost"] = pd.to_numeric(df_p["total_cost"], errors="coerce").fillna(0.0)
-            else:
-                df_p["total_cost"] = df_p["unit_price"] * df_p["quantity"]
-                
-            st.session_state.db_purchases = df_p
+        refresh_purchases_from_sheet()
     except Exception:
         if 'db_purchases' not in st.session_state:
             st.session_state.db_purchases = pd.DataFrame()
@@ -556,11 +561,8 @@ else:
                 if not item_number_input.strip() or not nupco_number_input.strip() or not e_market_code.strip() or not item_name_input.strip() or unit_price <= 0 or quantity <= 0:
                     st.error("❌ يرجى تعبئة كافة الحقول الإلزامية بصورة صحيحة (السعر والكمية يجب أن تكون أكبر من صفر).")
                 else:
-                    df_all_p = st.session_state.db_purchases
-                    new_id = int(df_all_p["id"].max()) + 1 if not df_all_p.empty and not pd.isna(df_all_p["id"].max()) else 1
-                    
                     new_row = {
-                        "id": new_id, "requester": st.session_state.username, "hospital": st.session_state.user_hospital,
+                        "id": 0, "requester": st.session_state.username, "hospital": st.session_state.user_hospital,
                         "item_number": item_number_input.strip(), "nupco_number": nupco_number_input.strip(), "e_market_code": e_market_code.strip(),
                         "item_name": item_name_input.strip(), "unit_price": float(unit_price), "quantity": int(quantity), "total_cost": float(unit_price * quantity),
                         "importance_criteria": importance_criteria, "reason": reason, "status": "التخطيط بالمستشفى",
@@ -569,7 +571,8 @@ else:
                     }
                     
                     ws_purchases = get_worksheet("purchases")
-                    ws_purchases.append_row(list(new_row.values()))
+                    # يحدد append_purchase الرقم من الجدول نفسه ويضعه في new_row["id"]
+                    append_purchase(ws_purchases, new_row)
                     
                     st.session_state.db_purchases = pd.concat([st.session_state.db_purchases, pd.DataFrame([new_row])], ignore_index=True)
                     
@@ -577,7 +580,7 @@ else:
                     st.session_state.selected_nupco = ""
                     st.session_state.selected_name = ""
                     
-                    st.success("✅ تم إرسال طلب الشراء وتفريغ كافة الحقول بنجاح!")
+                    st.success(f"✅ تم إرسال طلب الشراء رقم {new_row['id']} وتفريغ كافة الحقول بنجاح!")
 
         st.markdown("---")
         st.subheader("📋 سجل طلباتك السابقة")
@@ -1265,7 +1268,7 @@ else:
 
     # ==================== المساعد الذكي ====================
     elif selected_screen == "🤖 المساعد الذكي":
-        render_agent_screen(catalog_df, get_worksheet)
+        render_agent_screen(catalog_df, get_worksheet, refresh_purchases_from_sheet)
 
     # ==================== الشاشة 9 ====================
     elif selected_screen == "الشاشة 9: إدارة الصلاحيات":

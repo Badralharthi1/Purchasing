@@ -16,6 +16,8 @@ from datetime import datetime
 import pandas as pd
 import streamlit as st
 
+from purchases_db import append_purchase
+
 try:
     import anthropic
 except ImportError:  # يظهر للمستخدم رسالة واضحة بدل انهيار التطبيق
@@ -23,6 +25,11 @@ except ImportError:  # يظهر للمستخدم رسالة واضحة بدل ا
 
 DEFAULT_MODEL = "claude-sonnet-5-5"
 MAX_TOOL_ROUNDS = 8
+# تقليل تكلفة المحادثة الطويلة: عند تجاوز أحد الحدّين تُختصر المحادثة إلى آخر
+# KEEP_TURNS أسئلة (السؤال وجوابه النصي فقط، بلا نتائج الأدوات القديمة).
+MAX_HISTORY_TURNS = 12
+MAX_HISTORY_CHARS = 150_000
+KEEP_TURNS = 4
 IMPORTANCE_OPTIONS = ["عالي جداً (حرج)", "عالي", "متوسط", "منخفض"]
 
 # المرحلة -> (عمود وقت الدخول إليها، حد التنبيه الأصفر بالأيام، حد التأخير الأحمر)
@@ -290,11 +297,7 @@ TOOLS = [
 ]
 
 
-def _system_prompt():
-    return f"""أنت "مساعد المشتريات"، وكيل ذكي داخل نظام تتبع عمليات الشراء المباشر.
-المستخدم: {st.session_state.username} — المستشفى: {st.session_state.user_hospital}
-صلاحياته: {", ".join(st.session_state.user_roles)}
-تاريخ اليوم: {datetime.now().strftime("%Y-%m-%d %H:%M")}
+SYSTEM_RULES = """أنت "مساعد المشتريات"، وكيل ذكي داخل نظام تتبع عمليات الشراء المباشر.
 
 مسار الطلب: التخطيط بالمستشفى ← التخطيط بالإمداد ← لجنة الشراء الطارئ ← الشركة القابضة ← معتمد (ويمكن الرفض في أي مرحلة).
 
@@ -306,13 +309,92 @@ def _system_prompt():
 - إن لم تجد نتيجة، اقترح صيغة بحث أخرى."""
 
 
+def _system_prompt():
+    """
+    يُبنى مرة واحدة لكل محادثة ويُحفظ، لأن أي تغيير فيه (مثل الدقيقة الحالية)
+    يُبطل التخزين المؤقت للمحادثة كلها ويُبطل كتل التفكير السابقة.
+    """
+    session_info = (f"المستخدم: {st.session_state.username} — المستشفى: {st.session_state.user_hospital}\n"
+                    f"صلاحياته: {', '.join(st.session_state.user_roles)}\n"
+                    f"تاريخ اليوم: {datetime.now().strftime('%Y-%m-%d')}")
+    return [
+        {"type": "text", "text": SYSTEM_RULES},
+        {"type": "text", "text": session_info, "cache_control": {"type": "ephemeral"}},
+    ]
+
+
+def _text_block(text):
+    return [{"type": "text", "text": text}]
+
+
+def _with_cache_breakpoint(messages):
+    """
+    نسخة من الرسائل مع علامة تخزين مؤقت على آخر كتلة، فيُقرأ ما سبقها من
+    المحادثة من الذاكرة المؤقتة بسعر أقل في الجولة التالية. لا تُعدَّل المحادثة المحفوظة.
+    """
+    if not messages:
+        return messages
+    last = messages[-1]
+    content = last["content"]
+    if isinstance(content, str):
+        content = _text_block(content)
+    for i in range(len(content) - 1, -1, -1):
+        if content[i].get("type") in ("text", "tool_result", "tool_use"):
+            content = list(content)
+            content[i] = {**content[i], "cache_control": {"type": "ephemeral"}}
+            return messages[:-1] + [{**last, "content": content}]
+    return messages
+
+
+def _is_question(msg):
+    """رسالة مستخدم نصية (سؤال) وليست نتائج أدوات."""
+    if msg["role"] != "user":
+        return False
+    content = msg["content"]
+    if isinstance(content, str):
+        return True
+    return any(b.get("type") == "text" for b in content)
+
+
+def _plain_text(content):
+    if isinstance(content, str):
+        return content
+    return "".join(b.get("text", "") for b in content if b.get("type") == "text")
+
+
+def _compact_history(messages):
+    """
+    إن طالت المحادثة: يُبقي آخر KEEP_TURNS أسئلة مع الجواب النصي لكل منها فقط،
+    ويحذف نتائج الأدوات القديمة وكتل التفكير. يُعدِّل القائمة في مكانها ويعيد True إن اختصرها.
+    يحدث هذا على دفعات (لا في كل سؤال) حتى يبقى التخزين المؤقت فعّالاً بين الاختصارات.
+    """
+    starts = [i for i, m in enumerate(messages) if _is_question(m)]
+    too_long = len(json.dumps(messages, ensure_ascii=False, default=str)) > MAX_HISTORY_CHARS
+    if len(starts) <= MAX_HISTORY_TURNS and not too_long:
+        return False
+    keep_from = starts[-KEEP_TURNS:] if starts else []
+    compact = []
+    for n, s in enumerate(keep_from):
+        e = keep_from[n + 1] if n + 1 < len(keep_from) else len(messages)
+        turn = messages[s:e]
+        answer = ""
+        for m in reversed(turn):
+            if m["role"] == "assistant":
+                answer = _plain_text(m["content"]).strip()
+                break
+        compact.append({"role": "user", "content": _text_block(_plain_text(turn[0]["content"]))})
+        compact.append({"role": "assistant", "content": _text_block(answer or "—")})
+    messages[:] = compact
+    return True
+
+
 # ==================== حلقة الوكيل ====================
-def _run_agent(client, model, messages):
+def _run_agent(client, model, messages, system):
     """ينفّذ حلقة استدعاء الأدوات ويعيد النص النهائي. messages تُحدَّث في مكانها."""
     for _ in range(MAX_TOOL_ROUNDS):
         resp = client.messages.create(
-            model=model, max_tokens=2048, system=_system_prompt(),
-            tools=TOOLS, messages=messages,
+            model=model, max_tokens=2048, system=system,
+            tools=TOOLS, messages=_with_cache_breakpoint(messages),
         )
         messages.append({"role": "assistant", "content": [b.model_dump() for b in resp.content]})
         if resp.stop_reason != "tool_use":
@@ -333,9 +415,8 @@ def _run_agent(client, model, messages):
 
 def _submit_draft(draft, get_worksheet):
     df_all = st.session_state.db_purchases
-    new_id = int(df_all["id"].max()) + 1 if not df_all.empty and not pd.isna(df_all["id"].max()) else 1
     row = {
-        "id": new_id, "requester": st.session_state.username, "hospital": st.session_state.user_hospital,
+        "id": 0,  # يحدده append_purchase من الجدول نفسه لحظة الحفظ "requester": st.session_state.username, "hospital": st.session_state.user_hospital,
         "item_number": draft["item_number"], "nupco_number": draft["nupco_number"],
         "e_market_code": draft["e_market_code"], "item_name": draft["item_name"],
         "unit_price": draft["unit_price"], "quantity": draft["quantity"],
@@ -345,13 +426,13 @@ def _submit_draft(draft, get_worksheet):
         "reviewed_at": "", "approved_at": "", "reviewer_notes": "", "approver_notes": "",
         "edit_history": "أُنشئ عبر المساعد الذكي",
     }
-    get_worksheet("purchases").append_row(list(row.values()))
+    new_id = append_purchase(get_worksheet("purchases"), row)
     st.session_state.db_purchases = pd.concat([df_all, pd.DataFrame([row])], ignore_index=True)
     return new_id
 
 
 # ==================== واجهة الشاشة ====================
-def render_agent_screen(catalog_df, get_worksheet):
+def render_agent_screen(catalog_df, get_worksheet, refresh_purchases=None):
     st.header("🤖 المساعد الذكي للمشتريات")
     st.caption("اسأل عن الطلبات وحالاتها والمتأخر منها، أو ابحث في دليل الأصناف، أو اطلب تجهيز طلب شراء جديد.")
 
@@ -373,6 +454,7 @@ def render_agent_screen(catalog_df, get_worksheet):
             st.session_state.agent_api_messages = []
             st.session_state.agent_chat = []
             st.session_state.pop("agent_draft", None)
+            st.session_state.pop("agent_system", None)
             st.rerun()
 
     if not st.session_state.agent_chat:
@@ -401,8 +483,8 @@ def render_agent_screen(catalog_df, get_worksheet):
                 msg = f"✅ تم إرسال الطلب رقم **{new_id}** إلى التخطيط بالمستشفى."
                 st.session_state.agent_chat.append({"role": "assistant", "content": msg})
                 st.session_state.agent_api_messages.append(
-                    {"role": "user", "content": f"[النظام] أكد المستخدم المسودة وحُفظت برقم {new_id}."})
-                st.session_state.agent_api_messages.append({"role": "assistant", "content": "تم."})
+                    {"role": "user", "content": _text_block(f"[النظام] أكد المستخدم المسودة وحُفظت برقم {new_id}.")})
+                st.session_state.agent_api_messages.append({"role": "assistant", "content": _text_block("تم.")})
                 st.rerun()
             if b2.button("✖️ إلغاء المسودة", key="agent_cancel"):
                 st.session_state.pop("agent_draft", None)
@@ -413,20 +495,27 @@ def render_agent_screen(catalog_df, get_worksheet):
         st.session_state.agent_chat.append({"role": "user", "content": prompt})
         with st.chat_message("user"):
             st.markdown(prompt)
-        st.session_state.agent_api_messages.append({"role": "user", "content": prompt})
+        msgs = st.session_state.agent_api_messages
+        # اختصار المحادثة الطويلة؛ بعد الاختصار لا تبقى كتل تفكير قديمة فيمكن تحديث التعليمات
+        if _compact_history(msgs) or not st.session_state.get("agent_system"):
+            st.session_state.agent_system = _system_prompt()
+        start = len(msgs)
+        msgs.append({"role": "user", "content": _text_block(prompt)})
         with st.chat_message("assistant"):
             with st.spinner("أبحث في البيانات…"):
+                # قراءة أحدث نسخة من الطلبات حتى يرى المساعد تعديلات المستخدمين الآخرين
+                if refresh_purchases is not None:
+                    try:
+                        refresh_purchases()
+                    except Exception:
+                        pass  # نكمل بالنسخة المحمّلة إن تعذّر الاتصال بالجدول
                 try:
                     client = anthropic.Anthropic(api_key=api_key)
                     model = st.secrets.get("AGENT_MODEL", DEFAULT_MODEL)
-                    answer = _run_agent(client, model, st.session_state.agent_api_messages)
+                    answer = _run_agent(client, model, msgs, st.session_state.agent_system)
                 except Exception as e:
-                    # نتراجع عن رسالة المستخدم حتى لا تبقى المحادثة في حالة غير صالحة
-                    msgs = st.session_state.agent_api_messages
-                    while msgs and not (msgs[-1]["role"] == "user" and msgs[-1]["content"] == prompt):
-                        msgs.pop()
-                    if msgs:
-                        msgs.pop()
+                    # نتراجع عن رسالة المستخدم وما بعدها حتى لا تبقى المحادثة في حالة غير صالحة
+                    del msgs[start:]
                     answer = f"⚠️ تعذّر الاتصال بالمساعد: {e}"
             st.markdown(answer)
         st.session_state.agent_chat.append({"role": "assistant", "content": answer})
