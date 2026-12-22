@@ -6,7 +6,6 @@ import json
 from datetime import datetime
 import gspread
 from oauth2client.service_account import ServiceAccountCredentials
-from agent import render_agent_screen
 
 # --- قائمة المستشفيات المعتمدة ---
 HOSPITALS_LIST = [
@@ -491,8 +490,6 @@ else:
         screens.append("الشاشة 8: لوحة التحكّم التفصيلية (Dashboard)")
     if "إدارة الصلاحيات" in roles or "مدير النظام (Admin)" in roles:
         screens.append("الشاشة 9: إدارة الصلاحيات")
-
-    screens.append("🤖 المساعد الذكي")
 
     if not screens:
         st.warning("⚠️ لا توجد صلاحيات مفعلة حالياً.")
@@ -1262,10 +1259,6 @@ else:
             st.markdown("---")
             st.subheader("👥 ملخص الحسابات والمستخدمين في النظام")
             st.dataframe(safe_display_df(users_df), use_container_width=True, hide_index=True)
-
-    # ==================== المساعد الذكي ====================
-    elif selected_screen == "🤖 المساعد الذكي":
-        render_agent_screen(catalog_df, get_worksheet)
 
     # ==================== الشاشة 9 ====================
     elif selected_screen == "الشاشة 9: إدارة الصلاحيات":
