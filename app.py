@@ -97,24 +97,30 @@ def get_worksheet(worksheet_name):
 def load_data_to_session():
     try:
         ws_users = get_worksheet("users")
+        # إضافة عمود القسم لورقة المستخدمين القديمة (بعد عمود المستشفى) مرة واحدة فقط
+        users_header = [str(h).strip() for h in ws_users.row_values(1)]
+        if users_header and "department" not in users_header and users_header[-1] == "hospital":
+            ws_users.update_cell(1, len(users_header) + 1, "department")
         recs = ws_users.get_all_records()
         if not recs:
             admin_pw = make_hashes("admin123")
             admin_roles = "مدير النظام (Admin),رفع طلبات,مراجعة الطلبات,معتمد الطلبات,اعتماد لجنة الشراء الطارئ,اعتماد الشركة القابضة,الشكاوى والاقتراحات,البحث الشامل,عرض الداش بورد,إدارة الصلاحيات"
             ws_users.update([
-                ["username", "password", "roles", "status", "hospital"],
-                ["admin", admin_pw, admin_roles, "معتمد", "مجمع الملك فيصل"]
+                ["username", "password", "roles", "status", "hospital", "department"],
+                ["admin", admin_pw, admin_roles, "معتمد", "مجمع الملك فيصل", ""]
             ])
             st.session_state.db_users = pd.DataFrame([{
-                "username": "admin", "password": admin_pw, "roles": admin_roles, "status": "معتمد", "hospital": "مجمع الملك فيصل"
+                "username": "admin", "password": admin_pw, "roles": admin_roles, "status": "معتمد", "hospital": "مجمع الملك فيصل", "department": ""
             }])
         else:
             df_u = pd.DataFrame(recs)
             df_u.columns = [str(c).strip() for c in df_u.columns]
+            if "department" not in df_u.columns:
+                df_u["department"] = ""
             st.session_state.db_users = df_u
     except Exception:
         if 'db_users' not in st.session_state:
-            st.session_state.db_users = pd.DataFrame(columns=["username", "password", "roles", "status", "hospital"])
+            st.session_state.db_users = pd.DataFrame(columns=["username", "password", "roles", "status", "hospital", "department"])
 
     try:
         ws_p = get_worksheet("purchases")
@@ -382,20 +388,21 @@ if not st.session_state.logged_in:
             new_user = st.text_input("اختر اسم مستخدم")
             new_pass = st.text_input("اختر كلمة المرور", type='password')
             selected_hospital = st.selectbox("اختر المستشفى التابع له *", HOSPITALS_LIST)
+            selected_department = st.text_input("القسم *")
             all_available_roles = ["رفع طلبات", "مراجعة الطلبات", "معتمد الطلبات", "اعتماد لجنة الشراء الطارئ", "اعتماد الشركة القابضة", "الشكاوى والاقتراحات", "البحث الشامل", "عرض الداش بورد", "إدارة الصلاحيات"]
             requested_roles = st.multiselect("الصلاحيات المطلوبة", all_available_roles, default=[])
             
             if st.form_submit_button("إرسال طلب التسجيل"):
-                if new_user and new_pass and requested_roles and selected_hospital:
+                if new_user and new_pass and requested_roles and selected_hospital and selected_department.strip():
                     df_users = st.session_state.db_users
                     if not df_users[df_users["username"] == new_user].empty:
                         st.error("❌ اسم المستخدم مستخدم مسبقاً.")
                     else:
                         ws_users = get_worksheet("users")
-                        ws_users.append_row([new_user, make_hashes(new_pass), ",".join(requested_roles), "قيد الانتظار", selected_hospital])
+                        ws_users.append_row([new_user, make_hashes(new_pass), ",".join(requested_roles), "قيد الانتظار", selected_hospital, selected_department.strip()])
                         st.success("✅ تم إرسال طلبك بنجاح!")
                 else:
-                    st.warning("الرجاء تعبئة جميع الحقول واختيار المستشفى والصلاحية.")
+                    st.warning("الرجاء تعبئة جميع الحقول واختيار المستشفى والقسم والصلاحية.")
 
     elif auth_mode == "نسيت كلمة المرور؟":
         st.subheader("🔄 طلب إعادة تعيين كلمة المرور")
@@ -1275,12 +1282,13 @@ else:
                     for idx, row in df_users.iterrows():
                         u_name = row["username"]
                         u_hosp = row["hospital"] or "مجمع الملك فيصل"
+                        u_dept = str(row.get("department", "") or "")
                         u_roles = row["roles"]
                         u_status = row["status"]
                         
                         col1, col2, col3, col4, col5 = st.columns([2, 2, 3, 2, 1])
                         col1.write(u_name)
-                        col2.write(u_hosp)
+                        col2.write(f"{u_hosp} / {u_dept}" if u_dept else u_hosp)
                         col3.write(u_roles)
                         col4.write(u_status)
                         
@@ -1307,9 +1315,11 @@ else:
                     curr_roles = target_row["roles"].split(",") if target_row["roles"] else []
                     curr_status = target_row["status"]
                     curr_hosp = target_row["hospital"] if target_row["hospital"] in HOSPITALS_LIST else HOSPITALS_LIST[0]
+                    curr_dept = str(target_row.get("department", "") or "")
                     
                     with st.form("direct_user_edit_form"):
                         updated_hosp = st.selectbox("المستشفى التابع له", HOSPITALS_LIST, index=HOSPITALS_LIST.index(curr_hosp))
+                        updated_dept = st.text_input("القسم", value=curr_dept)
                         all_roles_options = ["رفع طلبات", "مراجعة الطلبات", "معتمد الطلبات", "اعتماد لجنة الشراء الطارئ", "اعتماد الشركة القابضة", "الشكاوى والاقتراحات", "البحث الشامل", "عرض الداش بورد", "إدارة الصلاحيات", "مدير النظام (Admin)"]
                         updated_roles = st.multiselect("الصلاحيات الممنوحة", all_roles_options, default=[r for r in curr_roles if r in all_roles_options])
                         status_options = ["معتمد", "قيد الانتظار", "قيد إعادة تعيين كلمة المرور", "موقوف"]
@@ -1322,6 +1332,9 @@ else:
                                 ws_u.update_cell(cell.row, 3, ",".join(updated_roles))
                                 ws_u.update_cell(cell.row, 4, str(updated_status))
                                 ws_u.update_cell(cell.row, 5, str(updated_hosp))
+                                users_header = [str(h).strip() for h in ws_u.row_values(1)]
+                                dept_col = users_header.index("department") + 1 if "department" in users_header else 6
+                                ws_u.update_cell(cell.row, dept_col, updated_dept.strip())
                                 st.success("تم تحديث المستخدم والموافقة عليه بنجاح! (قم بتحديث البيانات)")
 
             with tab2:
