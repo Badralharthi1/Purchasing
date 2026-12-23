@@ -1343,17 +1343,18 @@ else:
                     new_u_name = st.text_input("اسم المستخدم الجديد")
                     new_u_pass = st.text_input("كلمة المرور", type="password")
                     new_u_hosp = st.selectbox("المستشفى التابع له", HOSPITALS_LIST)
+                    new_u_dept = st.text_input("القسم *")
                     all_roles_options = ["رفع طلبات", "مراجعة الطلبات", "معتمد الطلبات", "اعتماد لجنة الشراء الطارئ", "اعتماد الشركة القابضة", "الشكاوى والاقتراحات", "البحث الشامل", "عرض الداش بورد", "إدارة الصلاحيات", "مدير النظام (Admin)"]
                     new_u_roles = st.multiselect("الصلاحيات", all_roles_options, default=["رفع طلبات"])
                     
                     if st.form_submit_button("إضافة المستخدم"):
-                        if not new_u_name.strip() or not new_u_pass.strip():
-                            st.error("الرجاء إدخال اسم المستخدم وكلمة المرور.")
+                        if not new_u_name.strip() or not new_u_pass.strip() or not new_u_dept.strip():
+                            st.error("الرجاء إدخال اسم المستخدم وكلمة المرور والقسم.")
                         else:
                             df_users = st.session_state.db_users
                             if not df_users[df_users["username"] == new_u_name].empty:
                                 st.error("اسم المستخدم موجود مسبقاً.")
                             else:
                                 ws_u = get_worksheet("users")
-                                ws_u.append_row([new_u_name, make_hashes(new_u_pass), ",".join(new_u_roles), "معتمد", new_u_hosp])
+                                ws_u.append_row([new_u_name, make_hashes(new_u_pass), ",".join(new_u_roles), "معتمد", new_u_hosp, new_u_dept.strip()])
                                 st.success(f"تمت إضافة المستخدم {new_u_name} واعتماده بنجاح! (قم بتحديث البيانات)")
