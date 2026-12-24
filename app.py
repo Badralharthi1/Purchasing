@@ -85,13 +85,39 @@ def get_gsheet_client():
     creds = ServiceAccountCredentials.from_json_keyfile_dict(creds_dict, scope)
     return gspread.authorize(creds)
 
-def get_worksheet(worksheet_name):
+@st.cache_resource
+def get_spreadsheet():
+    # يُفتح ملف البيانات مرة واحدة ويُحتفظ به، بدل البحث عنه في Drive مع كل قراءة أو حفظ.
+    # إن أُضيف "sheet_id" إلى Secrets (معرّف الملف أو رابطه) فُتح به مباشرة، وإلا فُتح بالاسم.
     client = get_gsheet_client()
-    sh = client.open("Purchase_System_DB")
+    try:
+        sheet_id = str(st.secrets.get("sheet_id", "") or "").strip()
+    except Exception:
+        sheet_id = ""
+    if sheet_id:
+        if "/" in sheet_id:
+            return client.open_by_url(sheet_id)
+        return client.open_by_key(sheet_id)
+    return client.open("Purchase_System_DB")
+
+@st.cache_resource(ttl=600)
+def get_worksheet(worksheet_name):
+    # يُحتفظ بالورقة نفسها أيضاً (وتُجدَّد كل 10 دقائق) حتى لا تُطلب بيانات الملف من جديد في كل عملية.
+    sh = get_spreadsheet()
     try:
         return sh.worksheet(worksheet_name)
-    except Exception:
+    except gspread.exceptions.WorksheetNotFound:
         return sh.add_worksheet(title=worksheet_name, rows="1000", cols="20")
+
+def update_row_cells(ws, row, values_by_col):
+    # يحفظ عدة خلايا من صف واحد في طلب واحد، بدل طلب منفصل لكل خلية.
+    # {رقم العمود: القيمة} — نفس القيم والأعمدة وطريقة الإدخال التي كان يستخدمها update_cell.
+    data = [
+        {"range": gspread.utils.rowcol_to_a1(row, col), "values": [[value]]}
+        for col, value in values_by_col.items()
+    ]
+    if data:
+        ws.batch_update(data, value_input_option="USER_ENTERED")
 
 # --- إدارة الذاكرة المحلية المؤقتة ---
 def load_data_to_session():
@@ -412,11 +438,13 @@ if not st.session_state.logged_in:
                     elif all(len(r) > 3 and str(r[3]).strip() == "مرفوض" for _, r in same_name_rows):
                         row_num = same_name_rows[0][0]
                         dept_col = users_header.index("department") + 1 if "department" in users_header else 6
-                        ws_users.update_cell(row_num, 2, make_hashes(new_pass))
-                        ws_users.update_cell(row_num, 3, ",".join(requested_roles))
-                        ws_users.update_cell(row_num, 4, "قيد الانتظار")
-                        ws_users.update_cell(row_num, 5, selected_hospital)
-                        ws_users.update_cell(row_num, dept_col, selected_department.strip())
+                        update_row_cells(ws_users, row_num, {
+                            2: make_hashes(new_pass),
+                            3: ",".join(requested_roles),
+                            4: "قيد الانتظار",
+                            5: selected_hospital,
+                            dept_col: selected_department.strip(),
+                        })
                         st.success("✅ تم إرسال طلبك بنجاح! (طلبك السابق كان مرفوضاً، وأُعيد تقديمه للمراجعة)")
                     else:
                         st.error("❌ اسم المستخدم مستخدم مسبقاً.")
@@ -445,8 +473,10 @@ if not st.session_state.logged_in:
                     ws_users = get_worksheet("users")
                     cell = ws_users.find(f_user)
                     if cell:
-                        ws_users.update_cell(cell.row, 2, make_hashes(f_new_pass1))
-                        ws_users.update_cell(cell.row, 4, "قيد إعادة تعيين كلمة المرور")
+                        update_row_cells(ws_users, cell.row, {
+                            2: make_hashes(f_new_pass1),
+                            4: "قيد إعادة تعيين كلمة المرور",
+                        })
                         st.success("✅ تم إرسال طلب إعادة تعيين كلمة المرور بنجاح!")
 
 # ==================== الواجهة الرئيسية ====================
@@ -665,8 +695,10 @@ else:
                         
                         for idx, row in enumerate(all_rows, start=2):
                             if int(row.get("id", 0)) == int(primary_id):
-                                ws_p.update_cell(idx, 9, int(total_qty))
-                                ws_p.update_cell(idx, 10, float(total_cost_merged))
+                                update_row_cells(ws_p, idx, {
+                                    9: int(total_qty),
+                                    10: float(total_cost_merged),
+                                })
                                 break
                         for remove_id in ids[1:]:
                             for idx, row in enumerate(all_rows, start=2):
@@ -719,18 +751,20 @@ else:
                         all_rows = ws_p.get_all_records()
                         for idx, row in enumerate(all_rows, start=2):
                             if int(row.get("id", 0)) == int(req_id):
-                                ws_p.update_cell(idx, 4, str(new_item_number))
-                                ws_p.update_cell(idx, 5, str(new_nupco_number))
-                                ws_p.update_cell(idx, 6, str(new_e_market_code))
-                                ws_p.update_cell(idx, 7, str(new_item_name))
-                                ws_p.update_cell(idx, 8, float(new_unit_price))
-                                ws_p.update_cell(idx, 9, int(new_quantity))
-                                ws_p.update_cell(idx, 10, float(new_total))
-                                ws_p.update_cell(idx, 11, str(new_importance))
-                                ws_p.update_cell(idx, 12, str(new_reason))
-                                ws_p.update_cell(idx, 13, str(new_status))
-                                ws_p.update_cell(idx, 15, str(now_str))
-                                ws_p.update_cell(idx, 17, str(review_notes))
+                                update_row_cells(ws_p, idx, {
+                                    4: str(new_item_number),
+                                    5: str(new_nupco_number),
+                                    6: str(new_e_market_code),
+                                    7: str(new_item_name),
+                                    8: float(new_unit_price),
+                                    9: int(new_quantity),
+                                    10: float(new_total),
+                                    11: str(new_importance),
+                                    12: str(new_reason),
+                                    13: str(new_status),
+                                    15: str(now_str),
+                                    17: str(review_notes),
+                                })
                                 break
                         st.session_state.db_purchases.loc[st.session_state.db_purchases["id"] == req_id, "status"] = new_status
                         st.success("✅ تم تحديث الطلب ونقله للمرحلة التالية بنجاح!")
@@ -823,18 +857,20 @@ else:
                         all_rows = ws_p.get_all_records()
                         for idx, row in enumerate(all_rows, start=2):
                             if int(row.get("id", 0)) == int(app_req_id):
-                                ws_p.update_cell(idx, 4, str(app_item_number))
-                                ws_p.update_cell(idx, 5, str(app_nupco_number))
-                                ws_p.update_cell(idx, 6, str(app_e_market_code))
-                                ws_p.update_cell(idx, 7, str(app_item_name))
-                                ws_p.update_cell(idx, 8, float(app_unit_price))
-                                ws_p.update_cell(idx, 9, int(app_quantity))
-                                ws_p.update_cell(idx, 10, float(app_total))
-                                ws_p.update_cell(idx, 11, str(app_importance))
-                                ws_p.update_cell(idx, 12, str(app_reason))
-                                ws_p.update_cell(idx, 13, str(final_status))
-                                ws_p.update_cell(idx, 16, str(now_str))
-                                ws_p.update_cell(idx, 18, str(approver_notes))
+                                update_row_cells(ws_p, idx, {
+                                    4: str(app_item_number),
+                                    5: str(app_nupco_number),
+                                    6: str(app_e_market_code),
+                                    7: str(app_item_name),
+                                    8: float(app_unit_price),
+                                    9: int(app_quantity),
+                                    10: float(app_total),
+                                    11: str(app_importance),
+                                    12: str(app_reason),
+                                    13: str(final_status),
+                                    16: str(now_str),
+                                    18: str(approver_notes),
+                                })
                                 break
                         st.session_state.db_purchases.loc[st.session_state.db_purchases["id"] == app_req_id, "status"] = final_status
                         st.success("✅ تم تحديث الطلب ونقله للمرحلة التالية بنجاح!")
@@ -913,18 +949,20 @@ else:
                         all_rows = ws_p.get_all_records()
                         for idx, row in enumerate(all_rows, start=2):
                             if int(row.get("id", 0)) == int(emg_req_id):
-                                ws_p.update_cell(idx, 4, str(emg_item_number))
-                                ws_p.update_cell(idx, 5, str(emg_nupco_number))
-                                ws_p.update_cell(idx, 6, str(emg_e_market_code))
-                                ws_p.update_cell(idx, 7, str(emg_item_name))
-                                ws_p.update_cell(idx, 8, float(emg_unit_price))
-                                ws_p.update_cell(idx, 9, int(emg_quantity))
-                                ws_p.update_cell(idx, 10, float(emg_total))
-                                ws_p.update_cell(idx, 11, str(emg_importance))
-                                ws_p.update_cell(idx, 12, str(emg_reason))
-                                ws_p.update_cell(idx, 13, str(emg_final_status))
-                                ws_p.update_cell(idx, 16, str(now_str))
-                                ws_p.update_cell(idx, 18, str(emg_notes))
+                                update_row_cells(ws_p, idx, {
+                                    4: str(emg_item_number),
+                                    5: str(emg_nupco_number),
+                                    6: str(emg_e_market_code),
+                                    7: str(emg_item_name),
+                                    8: float(emg_unit_price),
+                                    9: int(emg_quantity),
+                                    10: float(emg_total),
+                                    11: str(emg_importance),
+                                    12: str(emg_reason),
+                                    13: str(emg_final_status),
+                                    16: str(now_str),
+                                    18: str(emg_notes),
+                                })
                                 break
                         st.session_state.db_purchases.loc[st.session_state.db_purchases["id"] == emg_req_id, "status"] = emg_final_status
                         st.success("✅ تم تحديث ومعالجة طلب الشراء ونقله للشركة القابضة بنجاح!")
@@ -1017,18 +1055,20 @@ else:
                         all_rows = ws_p.get_all_records()
                         for idx, row in enumerate(all_rows, start=2):
                             if int(row.get("id", 0)) == int(holding_req_id):
-                                ws_p.update_cell(idx, 4, str(holding_item_number))
-                                ws_p.update_cell(idx, 5, str(holding_nupco_number))
-                                ws_p.update_cell(idx, 6, str(holding_e_market_code))
-                                ws_p.update_cell(idx, 7, str(holding_item_name))
-                                ws_p.update_cell(idx, 8, float(holding_unit_price))
-                                ws_p.update_cell(idx, 9, int(holding_quantity))
-                                ws_p.update_cell(idx, 10, float(holding_total))
-                                ws_p.update_cell(idx, 11, str(holding_importance))
-                                ws_p.update_cell(idx, 12, str(holding_reason))
-                                ws_p.update_cell(idx, 13, str(holding_final_status))
-                                ws_p.update_cell(idx, 16, str(now_str))
-                                ws_p.update_cell(idx, 18, str(holding_notes))
+                                update_row_cells(ws_p, idx, {
+                                    4: str(holding_item_number),
+                                    5: str(holding_nupco_number),
+                                    6: str(holding_e_market_code),
+                                    7: str(holding_item_name),
+                                    8: float(holding_unit_price),
+                                    9: int(holding_quantity),
+                                    10: float(holding_total),
+                                    11: str(holding_importance),
+                                    12: str(holding_reason),
+                                    13: str(holding_final_status),
+                                    16: str(now_str),
+                                    18: str(holding_notes),
+                                })
                                 break
                         st.session_state.db_purchases.loc[st.session_state.db_purchases["id"] == holding_req_id, "status"] = holding_final_status
                         st.success("✅ تم تحديث ومعالجة طلب الشركة القابضة بنجاح!")
@@ -1103,8 +1143,10 @@ else:
                             all_c_records = ws_c.get_all_records()
                             for idx, r in enumerate(all_c_records, start=2):
                                 if int(r.get("id", 0)) == int(selected_c_id):
-                                    ws_c.update_cell(idx, 7, "تم الرد")
-                                    ws_c.update_cell(idx, 8, str(admin_reply_text))
+                                    update_row_cells(ws_c, idx, {
+                                        7: "تم الرد",
+                                        8: str(admin_reply_text),
+                                    })
                                     break
                             st.session_state.db_complaints.loc[st.session_state.db_complaints["id"] == selected_c_id, "status"] = "تم الرد"
                             st.session_state.db_complaints.loc[st.session_state.db_complaints["id"] == selected_c_id, "admin_reply"] = str(admin_reply_text)
@@ -1353,12 +1395,14 @@ else:
                             ws_u = get_worksheet("users")
                             cell = ws_u.find(selected_target_user)
                             if cell:
-                                ws_u.update_cell(cell.row, 3, ",".join(updated_roles))
-                                ws_u.update_cell(cell.row, 4, str(updated_status))
-                                ws_u.update_cell(cell.row, 5, str(updated_hosp))
                                 users_header = [str(h).strip() for h in ws_u.row_values(1)]
                                 dept_col = users_header.index("department") + 1 if "department" in users_header else 6
-                                ws_u.update_cell(cell.row, dept_col, updated_dept.strip())
+                                update_row_cells(ws_u, cell.row, {
+                                    3: ",".join(updated_roles),
+                                    4: str(updated_status),
+                                    5: str(updated_hosp),
+                                    dept_col: updated_dept.strip(),
+                                })
                                 st.success("تم تحديث المستخدم والموافقة عليه بنجاح! (قم بتحديث البيانات)")
 
             with tab2:
