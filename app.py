@@ -389,7 +389,8 @@ if not st.session_state.logged_in:
             new_pass = st.text_input("اختر كلمة المرور", type='password')
             selected_hospital = st.selectbox("اختر المستشفى التابع له *", HOSPITALS_LIST)
             selected_department = st.text_input("القسم *")
-            all_available_roles = ["رفع طلبات", "مراجعة الطلبات", "معتمد الطلبات", "اعتماد لجنة الشراء الطارئ", "اعتماد الشركة القابضة", "الشكاوى والاقتراحات", "البحث الشامل", "عرض الداش بورد", "إدارة الصلاحيات"]
+            # الشكاوى والاقتراحات والبحث الشامل متاحتان لكل المستخدمين، فلا تُطلبان هنا
+            all_available_roles = ["رفع طلبات", "مراجعة الطلبات", "معتمد الطلبات", "اعتماد لجنة الشراء الطارئ", "اعتماد الشركة القابضة", "عرض الداش بورد", "إدارة الصلاحيات"]
             requested_roles = st.multiselect("الصلاحيات المطلوبة", all_available_roles, default=[])
             
             if st.form_submit_button("إرسال طلب التسجيل"):
