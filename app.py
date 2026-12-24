@@ -395,11 +395,12 @@ if not st.session_state.logged_in:
             
             if st.form_submit_button("إرسال طلب التسجيل"):
                 if new_user and new_pass and requested_roles and selected_hospital and selected_department.strip():
-                    df_users = st.session_state.db_users
-                    if not df_users[df_users["username"] == new_user].empty:
+                    ws_users = get_worksheet("users")
+                    # التحقق من الورقة نفسها لا من نسخة الجلسة، حتى لا يتكرر الاسم عند الإرسال مرتين
+                    existing_names = [str(n).strip() for n in ws_users.col_values(1)[1:]]
+                    if new_user.strip() in existing_names:
                         st.error("❌ اسم المستخدم مستخدم مسبقاً.")
                     else:
-                        ws_users = get_worksheet("users")
                         ws_users.append_row([new_user, make_hashes(new_pass), ",".join(requested_roles), "قيد الانتظار", selected_hospital, selected_department.strip()])
                         st.success("✅ تم إرسال طلبك بنجاح!")
                 else:
@@ -1294,16 +1295,21 @@ else:
                         col4.write(u_status)
                         
                         with col5:
-                            if st.button("🗑️", key=f"del_u_{u_name}"):
+                            # المفتاح برقم الصف حتى لا يتكرر إذا تكرر اسم المستخدم
+                            if st.button("🗑️", key=f"del_u_{idx}_{u_name}"):
                                 if u_name == "admin":
                                     st.error("لا يمكن حذف المدير الأساسي.")
                                 elif u_name == st.session_state.username:
                                     st.error("لا يمكنك حذف حسابك الحالي.")
                                 else:
                                     ws_u = get_worksheet("users")
-                                    cell = ws_u.find(u_name)
-                                    if cell:
-                                        ws_u.delete_rows(cell.row)
+                                    # حذف الصف نفسه (الصف 1 للعناوين)، مع التأكد أن الاسم فيه هو نفس المستخدم
+                                    row_num = int(idx) + 2
+                                    if str(ws_u.cell(row_num, 1).value or "") != str(u_name):
+                                        cell = ws_u.find(str(u_name), in_column=1)
+                                        row_num = cell.row if cell else None
+                                    if row_num:
+                                        ws_u.delete_rows(row_num)
                                         st.success(f"تم حذف المستخدم {u_name} (قم بالتحديث)")
                         st.markdown("---")
                 
@@ -1352,10 +1358,10 @@ else:
                         if not new_u_name.strip() or not new_u_pass.strip() or not new_u_dept.strip():
                             st.error("الرجاء إدخال اسم المستخدم وكلمة المرور والقسم.")
                         else:
-                            df_users = st.session_state.db_users
-                            if not df_users[df_users["username"] == new_u_name].empty:
+                            ws_u = get_worksheet("users")
+                            existing_names = [str(n).strip() for n in ws_u.col_values(1)[1:]]
+                            if new_u_name.strip() in existing_names:
                                 st.error("اسم المستخدم موجود مسبقاً.")
                             else:
-                                ws_u = get_worksheet("users")
                                 ws_u.append_row([new_u_name, make_hashes(new_u_pass), ",".join(new_u_roles), "معتمد", new_u_hosp, new_u_dept.strip()])
                                 st.success(f"تمت إضافة المستخدم {new_u_name} واعتماده بنجاح! (قم بتحديث البيانات)")
