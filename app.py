@@ -490,7 +490,7 @@ else:
     if "اعتماد الشركة القابضة" in roles or "مدير النظام (Admin)" in roles:
         screens.append("الشاشة 5: اعتماد الشركة القابضة")
     # الشكاوى والاقتراحات والبحث الشامل متاحة لكل المستخدمين،
-    # وكل مستخدم يرى بيانات مستشفاه فقط (مدير النظام يرى كل المستشفيات)
+    # البحث حسب مستشفى المستخدم، والشكاوى يرى فيها المستخدم مشاركاته فقط (مدير النظام يرى الكل)
     screens.append("الشاشة 6: الشكاوى والاقتراحات")
     screens.append("الشاشة 7: البحث الشامل في كافة الطلبات")
     if "عرض الداش بورد" in roles or "مدير النظام (Admin)" in roles:
@@ -1058,8 +1058,7 @@ else:
             if not df_c_all.empty:
                 display_df = df_c_all.copy()
                 if "مدير النظام (Admin)" not in st.session_state.user_roles:
-                    display_df = display_df[display_df["hospital"].astype(str) == str(st.session_state.user_hospital)]
-                    st.info(f"📌 يتم عرض الشكاوى والاقتراحات الخاصة بمستشفى: **{st.session_state.user_hospital}**")
+                    display_df = display_df[display_df["username"] == st.session_state.username]
                 
                 view_c_df = display_df.rename(columns={
                     "id": "الرقم", "username": "المستخدم", "hospital": "المستشفى",
