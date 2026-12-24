@@ -375,6 +375,8 @@ if not st.session_state.logged_in:
                             st.rerun()
                         elif status_val == "قيد إعادة تعيين كلمة المرور":
                             st.warning("⏳ طلب تغيير كلمة المرور قيد الانتظار لموافقة مدير النظام.")
+                        elif status_val == "مرفوض":
+                            st.error("❌ تم رفض طلب التسجيل. يمكنك التسجيل من جديد بنفس اسم المستخدم.")
                         else:
                             st.warning("⚠️ حسابك قيد الانتظار أو موقوف ولم يتم اعتماده بعد.")
                     else:
@@ -396,13 +398,28 @@ if not st.session_state.logged_in:
             if st.form_submit_button("إرسال طلب التسجيل"):
                 if new_user and new_pass and requested_roles and selected_hospital and selected_department.strip():
                     ws_users = get_worksheet("users")
-                    # التحقق من الورقة نفسها لا من نسخة الجلسة، حتى لا يتكرر الاسم عند الإرسال مرتين
-                    existing_names = [str(n).strip() for n in ws_users.col_values(1)[1:]]
-                    if new_user.strip() in existing_names:
-                        st.error("❌ اسم المستخدم مستخدم مسبقاً.")
-                    else:
+                    # التحقق من الورقة نفسها لا من نسخة الجلسة، حتى لا يتكرر الاسم عند الإرسال مرتين.
+                    # الاسم الموجود لا يُقبل إلا إذا كان طلبه السابق "مرفوض"، وعندها يُحدَّث الصف نفسه بالطلب الجديد.
+                    all_rows = ws_users.get_all_values()
+                    users_header = [str(h).strip() for h in all_rows[0]] if all_rows else []
+                    same_name_rows = [
+                        (i, r) for i, r in enumerate(all_rows[1:], start=2)
+                        if r and str(r[0]).strip() == new_user.strip()
+                    ]
+                    if not same_name_rows:
                         ws_users.append_row([new_user, make_hashes(new_pass), ",".join(requested_roles), "قيد الانتظار", selected_hospital, selected_department.strip()])
                         st.success("✅ تم إرسال طلبك بنجاح!")
+                    elif all(len(r) > 3 and str(r[3]).strip() == "مرفوض" for _, r in same_name_rows):
+                        row_num = same_name_rows[0][0]
+                        dept_col = users_header.index("department") + 1 if "department" in users_header else 6
+                        ws_users.update_cell(row_num, 2, make_hashes(new_pass))
+                        ws_users.update_cell(row_num, 3, ",".join(requested_roles))
+                        ws_users.update_cell(row_num, 4, "قيد الانتظار")
+                        ws_users.update_cell(row_num, 5, selected_hospital)
+                        ws_users.update_cell(row_num, dept_col, selected_department.strip())
+                        st.success("✅ تم إرسال طلبك بنجاح! (طلبك السابق كان مرفوضاً، وأُعيد تقديمه للمراجعة)")
+                    else:
+                        st.error("❌ اسم المستخدم مستخدم مسبقاً.")
                 else:
                     st.warning("الرجاء تعبئة جميع الحقول واختيار المستشفى والقسم والصلاحية.")
 
@@ -1329,7 +1346,7 @@ else:
                         updated_dept = st.text_input("القسم", value=curr_dept)
                         all_roles_options = ["رفع طلبات", "مراجعة الطلبات", "معتمد الطلبات", "اعتماد لجنة الشراء الطارئ", "اعتماد الشركة القابضة", "الشكاوى والاقتراحات", "البحث الشامل", "عرض الداش بورد", "إدارة الصلاحيات", "مدير النظام (Admin)"]
                         updated_roles = st.multiselect("الصلاحيات الممنوحة", all_roles_options, default=[r for r in curr_roles if r in all_roles_options])
-                        status_options = ["معتمد", "قيد الانتظار", "قيد إعادة تعيين كلمة المرور", "موقوف"]
+                        status_options = ["معتمد", "قيد الانتظار", "قيد إعادة تعيين كلمة المرور", "موقوف", "مرفوض"]
                         updated_status = st.selectbox("حالة الحساب (اختر معتمد للموافقة)", status_options, index=status_options.index(curr_status) if curr_status in status_options else 0)
                         
                         if st.form_submit_button("حفظ التعديلات والموافقة"):
